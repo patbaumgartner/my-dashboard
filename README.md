@@ -207,8 +207,12 @@ three magic packets per destination to UDP port 9.
 
 Requirements on the machine side: Wake-on-LAN enabled in firmware/OS, and a
 NIC that listens for magic packets while powered off. The web container must
-be able to reach the machine's LAN — on Synology DSM with Docker this works
-out of the box because the container's traffic is NAT-ed through the host.
+be able to reach the machine's LAN, and the machine should keep a stable IP
+(DHCP reservation) so the unicast `address` path works. Some hosts — Synology
+DSM with Open vSwitch is one — deliver container-originated broadcasts locally
+and never forward them onto the LAN, and a powered-off machine never answers
+ARP; on such hosts pin the target's MAC as a permanent neighbor entry so the
+unicast magic packet always goes out.
 
 The watch loop runs in the browser: after **Wake**, the page polls
 `GET /api/wake/{id}/status` every five seconds for up to four minutes. The
