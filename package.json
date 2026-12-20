@@ -1,7 +1,7 @@
 {
   "name": "my-dashboard",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A calm operational dashboard for Docker Compose homelabs",
   "type": "module",
   "scripts": {
