@@ -66,5 +66,17 @@
       "windowStart": "02:00",
       "windowEnd": "04:00"
     }
+  ],
+  "wakeTargets": [
+    {
+      "id": "workstation",
+      "name": "Workstation",
+      "description": "Development workstation, usually asleep",
+      "icon": "/icons/workstation.svg",
+      "macAddress": "B4:2E:99:F8:1F:AA",
+      "address": "192.168.1.75",
+      "broadcastAddress": "192.168.1.255",
+      "watchPort": 445
+    }
   ]
 }

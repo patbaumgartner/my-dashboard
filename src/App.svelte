@@ -10,8 +10,10 @@
     HardDrive,
     Lock,
     Moon,
+    Monitor,
     Network,
     Play,
+    Power,
     RefreshCw,
     RotateCw,
     Router,
@@ -58,6 +60,21 @@
     controlsLocked: boolean
     availableActions: ServiceAction[]
     containers: ContainerState[]
+  }
+
+  type WakeTarget = {
+    id: string
+    name: string
+    description: string
+    icon: string
+    watching: boolean
+  }
+
+  interface WakeStatus {
+    targetId: string
+    name: string
+    watching: boolean
+    online: boolean
   }
 
   interface QuickLink {
@@ -108,6 +125,7 @@
     quickLinks: QuickLink[]
     footer: FooterConfig
     services: Service[]
+    wakeTargets: WakeTarget[]
     updatedAt: string
     dockerConnected: boolean
     error?: string
@@ -117,6 +135,7 @@
   let lifecycleOptions: LifecycleFilter[] = []
   let categories: CategoryConfig[] = []
   let quickLinks: QuickLink[] = []
+  let wakeTargets: WakeTarget[] = []
   let footer: FooterConfig | null = null
   let site: SiteConfig = { name: 'myDashboard', subtitle: '', description: '', timeZone: '' }
   let query = ''
@@ -129,6 +148,8 @@
   let actionMessage = ''
   let actionInFlight = ''
   let actionInFlightType: ServiceAction | '' = ''
+  let wakeInFlight = ''
+  let wakePhase: 'sending' | 'waiting' = 'sending'
   let updatedAt = ''
   let selectedService: Service | null = null
   let detailsDialog: HTMLDialogElement
@@ -246,6 +267,7 @@
     lifecycleOptions = payload.lifecycleFilters ?? []
     categories = payload.categories ?? []
     quickLinks = payload.quickLinks ?? []
+    wakeTargets = payload.wakeTargets ?? []
     footer = payload.footer ?? null
     if (payload.site) site = payload.site
     if (selectedService) {
@@ -392,6 +414,76 @@
   function actionReachedExpectedState(current: AvailabilityResponse, action: ServiceAction) {
     if (action === 'stop') return current.state === 'stopped'
     return current.available && ['healthy', 'running'].includes(current.state)
+  }
+
+  // Wake-on-LAN: send the magic packet, then — when the target declares a
+  // watch port — poll until the machine answers. Polling runs in the browser
+  // like the startup gate does, so the backend stays stateless.
+  async function wakeTarget(target: WakeTarget) {
+    if (wakeInFlight) return
+    wakeInFlight = target.id
+    wakePhase = 'sending'
+    actionError = ''
+    actionMessage = ''
+    window.clearTimeout(actionMessageTimer)
+
+    try {
+      const response = await fetch(
+        `${import.meta.env.BASE_URL}api/wake/${encodeURIComponent(target.id)}`,
+        {
+          method: 'POST',
+          headers: { 'X-MyDashboard-Action': 'confirm' },
+          cache: 'no-store',
+        },
+      )
+      if (!response.ok) {
+        const message = (await response.text()).trim()
+        throw new Error(message || `Wake failed (${response.status})`)
+      }
+      if (!target.watching) {
+        actionMessage = `Wake packet sent for ${target.name}.`
+      } else {
+        wakePhase = 'waiting'
+        const online = await waitForWake(target)
+        if (online) {
+          actionMessage = `${target.name} is online.`
+        } else {
+          actionError = `${target.name} did not come online within 4 minutes.`
+        }
+      }
+      if (actionMessage) {
+        actionMessageTimer = window.setTimeout(() => (actionMessage = ''), 8_000)
+      }
+    } catch (error) {
+      actionError = error instanceof Error ? error.message : `Wake for ${target.name} failed`
+    } finally {
+      wakeInFlight = ''
+    }
+  }
+
+  async function waitForWake(target: WakeTarget): Promise<boolean> {
+    const deadline = Date.now() + 240_000
+    while (Date.now() < deadline) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 5_000))
+      try {
+        const response = await fetch(
+          `${import.meta.env.BASE_URL}api/wake/${encodeURIComponent(target.id)}/status`,
+          { headers: { Accept: 'application/json' }, cache: 'no-store' },
+        )
+        if (response.ok) {
+          const status = (await response.json()) as WakeStatus
+          if (status.online) return true
+        }
+      } catch {
+        // A failed probe means "not online yet"; keep watching until the deadline.
+      }
+    }
+    return false
+  }
+
+  function wakeButtonLabel(target: WakeTarget) {
+    if (wakeInFlight !== target.id) return 'Wake'
+    return wakePhase === 'waiting' ? 'Waiting…' : 'Sending…'
   }
 
   // The Start and Stop buttons are different elements, so focus would otherwise
@@ -638,6 +730,51 @@
       {/each}
     </ul>
   </nav>
+
+  {#if wakeTargets.length > 0}
+    <section class="wake-access" aria-labelledby="wake-title">
+      <div class="quick-access-heading">
+        <div>
+          <p class="eyebrow">Machines</p>
+          <h2 id="wake-title">Wake on LAN</h2>
+        </div>
+      </div>
+      <ul>
+        {#each wakeTargets as target (target.id)}
+          <li class="wake-card">
+            <div class="wake-identity">
+              <span class="service-icon">
+                {#if target.icon && !failedIcons[target.id]}
+                  <img
+                    src={target.icon}
+                    alt=""
+                    loading="lazy"
+                    onerror={() => markIconFailed(target.id)}
+                  />
+                {:else}
+                  <Monitor size={21} aria-hidden="true" />
+                {/if}
+              </span>
+              <span class="wake-copy">
+                <strong>{target.name}</strong>
+                <small>{target.description}</small>
+              </span>
+            </div>
+            <button
+              class="power-control"
+              class:working={wakeInFlight === target.id}
+              type="button"
+              disabled={wakeInFlight !== ''}
+              onclick={() => void wakeTarget(target)}
+            >
+              {#if wakeInFlight === target.id}<RefreshCw size={17} />{:else}<Power size={16} />{/if}
+              <span>{wakeButtonLabel(target)}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
 
   <section class="service-browser" aria-labelledby="services-title" aria-busy={refreshing}>
     <div class="browser-heading">

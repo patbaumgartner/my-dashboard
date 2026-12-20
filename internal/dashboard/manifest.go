@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"regexp"
@@ -96,7 +97,50 @@ func LoadManifest(reader io.Reader) (Manifest, error) {
 		seenProjects[service.Project] = struct{}{}
 	}
 
+	if err := validateWakeTargets(manifest, seenIDs); err != nil {
+		return Manifest{}, err
+	}
+
 	return manifest, nil
+}
+
+// validateWakeTargets rejects malformed wake targets before the dashboard
+// starts: a typo here would otherwise only surface when a machine refuses to
+// power on. Service ids are passed in so wake targets cannot shadow them.
+func validateWakeTargets(manifest Manifest, serviceIDs map[string]struct{}) error {
+	seenIDs := make(map[string]struct{}, len(manifest.WakeTargets))
+	for index, target := range manifest.WakeTargets {
+		if target.ID == "" || target.Name == "" || target.MACAddress == "" {
+			return fmt.Errorf("wake target %d: id, name and macAddress are required", index)
+		}
+		if _, exists := serviceIDs[target.ID]; exists {
+			return fmt.Errorf("wake target %q: id collides with a service id", target.ID)
+		}
+		if _, exists := seenIDs[target.ID]; exists {
+			return fmt.Errorf("wake target %q: duplicate id", target.ID)
+		}
+		if _, err := parseMACAddress(target.MACAddress); err != nil {
+			return fmt.Errorf("wake target %q: %w", target.ID, err)
+		}
+		for _, field := range []struct {
+			name  string
+			value string
+		}{{"address", target.Address}, {"broadcastAddress", target.BroadcastAddress}} {
+			if field.value != "" && net.ParseIP(field.value) == nil {
+				return fmt.Errorf("wake target %q: invalid %s %q", target.ID, field.name, field.value)
+			}
+		}
+		if target.WatchPort != 0 {
+			if target.WatchPort < 1 || target.WatchPort > 65535 {
+				return fmt.Errorf("wake target %q: watchPort must be between 1 and 65535", target.ID)
+			}
+			if target.Address == "" {
+				return fmt.Errorf("wake target %q: watchPort requires an address to watch", target.ID)
+			}
+		}
+		seenIDs[target.ID] = struct{}{}
+	}
+	return nil
 }
 
 const defaultSiteName = "myDashboard"

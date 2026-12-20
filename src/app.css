@@ -470,6 +470,62 @@ input:focus-visible {
   font-size: 12px;
 }
 
+.wake-access {
+  margin-top: 30px;
+}
+
+.wake-access ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wake-card {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 2px 10px rgb(20 20 24 / 0.035);
+}
+
+.wake-identity {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.wake-copy {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.wake-copy strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 740;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wake-copy small {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .service-browser {
   padding-top: 36px;
 }
@@ -1432,6 +1488,10 @@ input:focus-visible {
   }
 
   .quick-access {
+    margin-top: 24px;
+  }
+
+  .wake-access {
     margin-top: 24px;
   }
 

@@ -21,7 +21,7 @@ func TestRouterServesAPIAndFrontend(t *testing.T) {
 		"assets/app.js":  {Data: []byte("app")},
 		"assets/app.css": {Data: []byte("style")},
 	}
-	router := NewRouter(reader, NewServiceController(definitions, operator), staticFiles, slog.Default())
+	router := NewRouter(reader, NewServiceController(definitions, operator), newTestWakeController(), staticFiles, slog.Default())
 
 	servicesRequest := httptest.NewRequest(http.MethodGet, "/mydashboard/api/services", nil)
 	servicesResponse := httptest.NewRecorder()
@@ -54,6 +54,10 @@ func TestServiceResponseIncludesPresentationConfiguration(t *testing.T) {
 		QuickLinks:       []QuickLinkDefinition{{ID: "router", Name: "Router", URL: "https://router.example", Icon: "router"}},
 		Footer:           FooterDefinition{Year: 2026, Name: "Patrick", URL: "https://example.com", Message: "Crafted with heart"},
 		Services:         []ServiceDefinition{{ID: "tool", Name: "Tool", Project: "tool", Category: CategoryTools, Lifecycle: LifecycleAlwaysOn}},
+		WakeTargets: []WakeTargetDefinition{
+			{ID: "workstation", Name: "Workstation", Description: "Office desk", MACAddress: "b4:2e:99:f8:1f:aa", Address: "192.168.1.75", WatchPort: 445},
+			{ID: "secret", Name: "Secret", MACAddress: "b4:2e:99:f8:1f:bb", Hidden: true},
+		},
 	}
 	operator := &recordingOperator{}
 	reader := NewServiceReader(manifest, operator, nil)
@@ -61,12 +65,16 @@ func TestServiceResponseIncludesPresentationConfiguration(t *testing.T) {
 	if len(response.LifecycleFilters) != 1 || len(response.Categories) != 1 || len(response.QuickLinks) != 1 || response.Footer.Name != "Patrick" {
 		t.Fatalf("unexpected presentation response: %#v", response)
 	}
+	// Hidden wake targets must not leak into the browser payload.
+	if len(response.WakeTargets) != 1 || response.WakeTargets[0].ID != "workstation" || !response.WakeTargets[0].Watching {
+		t.Fatalf("unexpected wake target payload: %#v", response.WakeTargets)
+	}
 }
 
 func TestRouterRejectsStateChangingRequests(t *testing.T) {
 	operator := &recordingOperator{}
 	reader := newServiceReader(nil, operator)
-	router := NewRouter(reader, NewServiceController(nil, operator), fstest.MapFS{"index.html": {Data: []byte("dashboard")}}, slog.Default())
+	router := NewRouter(reader, NewServiceController(nil, operator), newTestWakeController(), fstest.MapFS{"index.html": {Data: []byte("dashboard")}}, slog.Default())
 
 	for _, endpoint := range []string{"/api/services", "/mydashboard/api/services", "/healthz", "/mydashboard/healthz", "/mydashboard/", "/"} {
 		request := httptest.NewRequest(http.MethodPost, endpoint, nil)
@@ -86,7 +94,7 @@ func TestRouterRequiresSameOriginConfirmationForActions(t *testing.T) {
 		ID: "tool-id", Names: []string{"/tool"}, State: "exited", Labels: map[string]string{composeProjectLabel: "tool"},
 	}}}
 	reader := newServiceReader(definitions, operator)
-	router := NewRouter(reader, NewServiceController(definitions, operator), fstest.MapFS{"index.html": {Data: []byte("dashboard")}}, slog.Default())
+	router := NewRouter(reader, NewServiceController(definitions, operator), newTestWakeController(), fstest.MapFS{"index.html": {Data: []byte("dashboard")}}, slog.Default())
 
 	for _, test := range []struct {
 		name   string
@@ -127,7 +135,7 @@ func TestRouterServesSingleServiceAvailability(t *testing.T) {
 	}}}
 	checker := &recordingAvailabilityChecker{available: true}
 	reader := newServiceReaderWithAvailability(definitions, operator, checker)
-	router := NewRouter(reader, NewServiceController(definitions, operator), fstest.MapFS{"index.html": {Data: []byte("dashboard")}}, slog.Default())
+	router := NewRouter(reader, NewServiceController(definitions, operator), newTestWakeController(), fstest.MapFS{"index.html": {Data: []byte("dashboard")}}, slog.Default())
 
 	request := httptest.NewRequest(http.MethodGet, "/mydashboard/api/services/tool/availability", nil)
 	response := httptest.NewRecorder()
@@ -200,7 +208,7 @@ func TestStaticAssetsDoNotFallBackToIndex(t *testing.T) {
 		"index.html":      {Data: []byte("dashboard")},
 		"assets/app-1.js": {Data: []byte("console.log(1)")},
 	}
-	router := NewRouter(newServiceReader(nil, &stubContainerSource{}), NewServiceController(nil, &recordingOperator{}), files, slog.Default())
+	router := NewRouter(newServiceReader(nil, &stubContainerSource{}), NewServiceController(nil, &recordingOperator{}), newTestWakeController(), files, slog.Default())
 
 	for _, test := range []struct {
 		path, cache string
@@ -223,5 +231,93 @@ func TestActionErrorsDoNotLeakInternals(t *testing.T) {
 	message := actionErrorMessage(errors.New("Docker start: status 500: http://docker-gateway:2375 secret"))
 	if strings.Contains(message, "docker-gateway") || message == "" {
 		t.Fatalf("unexpected client message %q", message)
+	}
+}
+
+func TestRouterWakesManifestTargets(t *testing.T) {
+	sender := &recordingPacketSender{}
+	wake := NewWakeController(
+		[]WakeTargetDefinition{{ID: "workstation", Name: "Workstation", MACAddress: "b4:2e:99:f8:1f:aa", Address: "192.168.1.75"}},
+		sender, &stubWakeProber{},
+	)
+	reader := newServiceReader(nil, &recordingOperator{})
+	router := NewRouter(reader, NewServiceController(nil, &recordingOperator{}), wake, fstest.MapFS{"index.html": {Data: []byte("dashboard")}}, slog.Default())
+
+	// A wake request without the confirmation header is rejected like every
+	// other state-changing route.
+	unconfirmed := httptest.NewRequest(http.MethodPost, "http://example.com/api/wake/workstation", nil)
+	unconfirmed.Header.Set("Origin", "http://example.com")
+	unconfirmedResponse := httptest.NewRecorder()
+	router.ServeHTTP(unconfirmedResponse, unconfirmed)
+	if unconfirmedResponse.Code != http.StatusForbidden {
+		t.Fatalf("expected unconfirmed wake 403, got %d", unconfirmedResponse.Code)
+	}
+	if len(sender.sent) != 0 {
+		t.Fatalf("unconfirmed request must not send packets: %v", sender.sent)
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "http://example.com/api/wake/workstation", nil)
+	request.Header.Set("Origin", "http://example.com")
+	request.Header.Set(actionConfirmationHeader, "confirm")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected wake 200, got %d: %s", response.Code, response.Body.String())
+	}
+	var payload WakeResult
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode wake response: %v", err)
+	}
+	if payload.TargetID != "workstation" || payload.Name != "Workstation" || payload.Watching {
+		t.Fatalf("unexpected wake payload: %#v", payload)
+	}
+	if len(sender.sent) != wakePacketRepeat {
+		t.Fatalf("expected %d packets, got %d", wakePacketRepeat, len(sender.sent))
+	}
+
+	missing := httptest.NewRequest(http.MethodPost, "http://example.com/api/wake/unknown", nil)
+	missing.Header.Set("Origin", "http://example.com")
+	missing.Header.Set(actionConfirmationHeader, "confirm")
+	missingResponse := httptest.NewRecorder()
+	router.ServeHTTP(missingResponse, missing)
+	if missingResponse.Code != http.StatusNotFound {
+		t.Fatalf("expected unknown target 404, got %d", missingResponse.Code)
+	}
+}
+
+func TestRouterServesWakeStatus(t *testing.T) {
+	wake := NewWakeController(
+		[]WakeTargetDefinition{{ID: "workstation", Name: "Workstation", MACAddress: "b4:2e:99:f8:1f:aa", Address: "192.168.1.75", WatchPort: 445}},
+		&recordingPacketSender{}, &stubWakeProber{online: true},
+	)
+	reader := newServiceReader(nil, &recordingOperator{})
+	router := NewRouter(reader, NewServiceController(nil, &recordingOperator{}), wake, fstest.MapFS{"index.html": {Data: []byte("dashboard")}}, slog.Default())
+
+	request := httptest.NewRequest(http.MethodGet, "/api/wake/workstation/status", nil)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", response.Code, response.Body.String())
+	}
+	var payload WakeStatusResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode status response: %v", err)
+	}
+	if payload.TargetID != "workstation" || !payload.Watching || !payload.Online {
+		t.Fatalf("unexpected status payload: %#v", payload)
+	}
+
+	unknown := httptest.NewRequest(http.MethodGet, "/api/wake/unknown/status", nil)
+	unknownResponse := httptest.NewRecorder()
+	router.ServeHTTP(unknownResponse, unknown)
+	if unknownResponse.Code != http.StatusNotFound {
+		t.Fatalf("expected unknown target 404, got %d", unknownResponse.Code)
+	}
+
+	post := httptest.NewRequest(http.MethodPost, "/api/wake/workstation/status", nil)
+	postResponse := httptest.NewRecorder()
+	router.ServeHTTP(postResponse, post)
+	if postResponse.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected POST status 405, got %d", postResponse.Code)
 	}
 }

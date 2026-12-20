@@ -18,6 +18,7 @@ type ServiceReader struct {
 	categories       []CategoryDefinition
 	quickLinks       []QuickLinkDefinition
 	footer           FooterDefinition
+	wakeTargets      []WakeTargetView
 	source           ContainerSource
 	availability     AvailabilityChecker
 	now              func() time.Time
@@ -35,6 +36,7 @@ func NewServiceReader(
 		categories:       append([]CategoryDefinition(nil), manifest.Categories...),
 		quickLinks:       append([]QuickLinkDefinition(nil), manifest.QuickLinks...),
 		footer:           manifest.Footer,
+		wakeTargets:      wakeTargetViews(manifest.WakeTargets),
 		source:           source,
 		availability:     availability,
 		now:              time.Now,
@@ -48,6 +50,7 @@ func (reader *ServiceReader) Read(ctx context.Context) ServicesResponse {
 		Categories:       append([]CategoryDefinition(nil), reader.categories...),
 		QuickLinks:       append([]QuickLinkDefinition(nil), reader.quickLinks...),
 		Footer:           reader.footer,
+		WakeTargets:      append([]WakeTargetView(nil), reader.wakeTargets...),
 		UpdatedAt:        reader.now().UTC(),
 	}
 	containers, err := reader.source.ListContainers(ctx)

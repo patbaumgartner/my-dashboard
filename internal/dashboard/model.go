@@ -38,6 +38,7 @@ type Manifest struct {
 	QuickLinks       []QuickLinkDefinition       `json:"quickLinks"`
 	Footer           FooterDefinition            `json:"footer"`
 	Services         []ServiceDefinition         `json:"services"`
+	WakeTargets      []WakeTargetDefinition      `json:"wakeTargets"`
 }
 
 // SiteDefinition brands the dashboard. Every field is optional: Name defaults
@@ -94,6 +95,21 @@ type ServiceDefinition struct {
 	Hidden                bool          `json:"hidden"`
 }
 
+// WakeTargetDefinition describes a physical machine that can be powered on
+// with a Wake-on-LAN magic packet. Machines are not Compose projects, so they
+// live outside the services list.
+type WakeTargetDefinition struct {
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Description      string `json:"description"`
+	Icon             string `json:"icon"`
+	MACAddress       string `json:"macAddress"`
+	Address          string `json:"address"`
+	BroadcastAddress string `json:"broadcastAddress"`
+	WatchPort        int    `json:"watchPort"`
+	Hidden           bool   `json:"hidden"`
+}
+
 type DockerContainer struct {
 	ID     string            `json:"Id"`
 	Names  []string          `json:"Names"`
@@ -141,9 +157,34 @@ type ServicesResponse struct {
 	QuickLinks       []QuickLinkDefinition       `json:"quickLinks"`
 	Footer           FooterDefinition            `json:"footer"`
 	Services         []Service                   `json:"services"`
+	WakeTargets      []WakeTargetView            `json:"wakeTargets"`
 	UpdatedAt        time.Time                   `json:"updatedAt"`
 	DockerConnected  bool                        `json:"dockerConnected"`
 	Error            string                      `json:"error,omitempty"`
+}
+
+// WakeTargetView is the manifest projection the frontend needs to draw a Wake
+// card. MAC addresses and packet destinations stay server-side: the browser
+// only ever triggers a wake by target id.
+type WakeTargetView struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Icon        string `json:"icon"`
+	Watching    bool   `json:"watching"`
+}
+
+type WakeResult struct {
+	TargetID string `json:"targetId"`
+	Name     string `json:"name"`
+	Watching bool   `json:"watching"`
+}
+
+type WakeStatusResponse struct {
+	TargetID string `json:"targetId"`
+	Name     string `json:"name"`
+	Watching bool   `json:"watching"`
+	Online   bool   `json:"online"`
 }
 
 type ActionResult struct {

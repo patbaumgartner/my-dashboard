@@ -59,7 +59,12 @@ func runDashboard() {
 	availabilityChecker := dashboard.NewHTTPAvailabilityChecker("", "")
 	reader := dashboard.NewServiceReader(manifest, dockerClient, availabilityChecker)
 	controller := dashboard.NewServiceController(manifest.Services, dockerClient)
-	server := dashboard.Server(address, dashboard.NewRouter(reader, controller, staticFiles, logger))
+	wakeController := dashboard.NewWakeController(
+		manifest.WakeTargets,
+		dashboard.NewUDPPacketSender(),
+		dashboard.NewTCPWakeProber(),
+	)
+	server := dashboard.Server(address, dashboard.NewRouter(reader, controller, wakeController, staticFiles, logger))
 	serve(logger, server)
 }
 

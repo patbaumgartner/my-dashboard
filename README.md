@@ -66,6 +66,7 @@ flowchart LR
     web -->|"list · start · stop · restart"| gw[docker-gateway<br/>allowlisted API]
     gw -->|docker.sock :ro| docker[(Docker Engine)]
     web -->|checkUrl + public url probes| apps[Your services]
+    web -.->|"magic packets"| machines[Physical machines]
 ```
 
 - **One image, two modes.** The same image runs as the web application and as
@@ -148,6 +149,7 @@ working example.
 | `quickLinks` | Shortcut tiles (`icon` is a [Lucide](https://lucide.dev) name such as `router`) |
 | `footer` | Optional footer: `year`, `name`, `url`, `message` |
 | `services` | One entry per Compose project |
+| `wakeTargets` | Optional: physical machines that can be powered on with Wake-on-LAN |
 
 A service entry:
 
@@ -169,6 +171,48 @@ only start and stop containers that already exist — it never creates one.
 Provision a stopped container once with `docker compose create`; otherwise the
 service shows **Not created** instead of a Start button. Multi-container
 projects are rejected because they need a future Compose-aware controller.
+
+---
+
+## Wake on LAN
+
+Physical machines — workstations, laptops, anything that is not a Compose
+project — live in the optional `wakeTargets` list. The dashboard shows a
+**Wake on LAN** section with one card per machine; pressing **Wake** sends
+three magic packets per destination to UDP port 9.
+
+| Field | Description |
+|---|---|
+| `id`, `name`, `description` | Identity and text shown in the UI; `id` must be unique and must not collide with a service id |
+| `macAddress` | Required. The NIC to wake, in `AA:BB:CC:DD:EE:FF` or `AA-BB-CC-DD-EE-FF` form |
+| `address` | Optional unicast IP (DHCP reservation or static). Sent to in addition to the broadcast, which is more reliable |
+| `broadcastAddress` | Optional subnet broadcast such as `192.168.1.255`; defaults to `255.255.255.255` |
+| `watchPort` | Optional TCP port that answers once the machine is up (for example `445` for Windows file sharing). With `address` set, the dashboard then watches the machine after waking and reports when it comes online |
+| `icon` | Optional same-origin path; falls back to a built-in monitor icon |
+| `hidden` | Hide the machine from the dashboard |
+
+```json
+"wakeTargets": [
+  {
+    "id": "workstation",
+    "name": "Workstation",
+    "description": "Development workstation, usually asleep",
+    "macAddress": "B4:2E:99:F8:1F:AA",
+    "address": "192.168.1.75",
+    "broadcastAddress": "192.168.1.255",
+    "watchPort": 445
+  }
+]
+```
+
+Requirements on the machine side: Wake-on-LAN enabled in firmware/OS, and a
+NIC that listens for magic packets while powered off. The web container must
+be able to reach the machine's LAN — on Synology DSM with Docker this works
+out of the box because the container's traffic is NAT-ed through the host.
+
+The watch loop runs in the browser: after **Wake**, the page polls
+`GET /api/wake/{id}/status` every five seconds for up to four minutes. The
+backend stays stateless; closing the page simply stops the watching.
 
 ---
 
@@ -219,6 +263,8 @@ The dashboard API:
 - `GET /api/services`
 - `GET /api/services/{id}/availability`
 - `POST /api/services/{id}/actions/{start|stop|restart}`
+- `POST /api/wake/{id}`
+- `GET /api/wake/{id}/status`
 - `GET /healthz`
 
 Actions must be same-origin and carry `X-MyDashboard-Action: confirm`. That
@@ -226,6 +272,12 @@ stops cross-site requests from a victim's browser, not a direct attacker, so
 **the network boundary carries the weight**: expose the dashboard only on a
 VPN/tailnet or behind an allowlist. With Traefik and userspace Tailscale, for
 example, an `ipallowlist` of `127.0.0.1/32` admits Tailscale clients only.
+
+Wake-on-LAN follows the same rules: only machines listed in the manifest can
+be woken, only at the destinations the manifest declares, and the wake
+endpoint carries the same confirmation header as the Docker actions. The
+magic packets leave the web process directly — the Docker gateway never sees
+them and keeps its four-operation allowlist unchanged.
 
 A strict Content Security Policy only allows same-origin scripts, styles and
 images. See [SECURITY.md](SECURITY.md) to report a vulnerability.

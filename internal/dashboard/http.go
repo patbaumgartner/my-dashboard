@@ -17,11 +17,12 @@ const actionConfirmationHeader = "X-MyDashboard-Action"
 type APIHandler struct {
 	reader     *ServiceReader
 	controller *ServiceController
+	wake       *WakeController
 	logger     *slog.Logger
 }
 
-func NewAPIHandler(reader *ServiceReader, controller *ServiceController, logger *slog.Logger) *APIHandler {
-	return &APIHandler{reader: reader, controller: controller, logger: logger}
+func NewAPIHandler(reader *ServiceReader, controller *ServiceController, wake *WakeController, logger *slog.Logger) *APIHandler {
+	return &APIHandler{reader: reader, controller: controller, wake: wake, logger: logger}
 }
 
 func (handler *APIHandler) Action(response http.ResponseWriter, request *http.Request) {
@@ -101,6 +102,61 @@ func (handler *APIHandler) Availability(response http.ResponseWriter, request *h
 	}
 }
 
+func (handler *APIHandler) Wake(response http.ResponseWriter, request *http.Request) {
+	if !validActionRequest(request) {
+		http.Error(response, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	targetID := request.PathValue("id")
+	result, err := handler.wake.Wake(request.Context(), targetID)
+	if err != nil {
+		status := http.StatusBadGateway
+		switch {
+		case errors.Is(err, ErrWakeTargetNotFound):
+			status = http.StatusNotFound
+		case errors.Is(err, ErrWakeTargetBusy):
+			status = http.StatusConflict
+		}
+		handler.logger.Warn("wake request rejected", "target", targetID, "status", status, "error", err)
+		http.Error(response, wakeErrorMessage(err), status)
+		return
+	}
+
+	handler.logger.Info("wake packet sent", "target", result.TargetID, "watching", result.Watching)
+	response.Header().Set("Cache-Control", "no-store")
+	response.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if err := json.NewEncoder(response).Encode(result); err != nil {
+		handler.logger.Error("encode wake response", "error", err)
+	}
+}
+
+func (handler *APIHandler) WakeStatus(response http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodGet && request.Method != http.MethodHead {
+		response.Header().Set("Allow", "GET, HEAD")
+		http.Error(response, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	targetID := request.PathValue("id")
+	result, err := handler.wake.WakeStatus(request.Context(), targetID)
+	if err != nil {
+		status := http.StatusBadGateway
+		if errors.Is(err, ErrWakeTargetNotFound) {
+			status = http.StatusNotFound
+		}
+		handler.logger.Warn("wake status rejected", "target", targetID, "status", status, "error", err)
+		http.Error(response, wakeErrorMessage(err), status)
+		return
+	}
+
+	response.Header().Set("Cache-Control", "no-store")
+	response.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if err := json.NewEncoder(response).Encode(result); err != nil {
+		handler.logger.Error("encode wake status response", "error", err)
+	}
+}
+
 func Health(response http.ResponseWriter, request *http.Request) {
 	if request.Method != http.MethodGet {
 		response.Header().Set("Allow", http.MethodGet)
@@ -112,8 +168,8 @@ func Health(response http.ResponseWriter, request *http.Request) {
 	_, _ = response.Write([]byte(`{"status":"ok"}`))
 }
 
-func NewRouter(reader *ServiceReader, controller *ServiceController, staticFiles fs.FS, logger *slog.Logger) http.Handler {
-	api := NewAPIHandler(reader, controller, logger)
+func NewRouter(reader *ServiceReader, controller *ServiceController, wake *WakeController, staticFiles fs.FS, logger *slog.Logger) http.Handler {
+	api := NewAPIHandler(reader, controller, wake, logger)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/services", api.Services)
 	mux.HandleFunc("/mydashboard/api/services", api.Services)
@@ -121,6 +177,10 @@ func NewRouter(reader *ServiceReader, controller *ServiceController, staticFiles
 	mux.HandleFunc("POST /mydashboard/api/services/{id}/actions/{action}", api.Action)
 	mux.HandleFunc("/api/services/{id}/availability", api.Availability)
 	mux.HandleFunc("/mydashboard/api/services/{id}/availability", api.Availability)
+	mux.HandleFunc("POST /api/wake/{id}", api.Wake)
+	mux.HandleFunc("POST /mydashboard/api/wake/{id}", api.Wake)
+	mux.HandleFunc("/api/wake/{id}/status", api.WakeStatus)
+	mux.HandleFunc("/mydashboard/api/wake/{id}/status", api.WakeStatus)
 	mux.HandleFunc("/healthz", Health)
 	mux.HandleFunc("/mydashboard/healthz", Health)
 	mux.HandleFunc("/mydashboard", func(response http.ResponseWriter, request *http.Request) {
@@ -159,6 +219,19 @@ func actionErrorMessage(err error) string {
 		return "Multi-container projects cannot be controlled here"
 	default:
 		return "Docker did not complete the action"
+	}
+}
+
+// wakeErrorMessage maps controller errors to fixed client messages so packet
+// destinations and internal endpoints stay in the server log.
+func wakeErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, ErrWakeTargetNotFound):
+		return "Wake target not found"
+	case errors.Is(err, ErrWakeTargetBusy):
+		return "A wake packet for this target is still being sent"
+	default:
+		return "The wake packet could not be sent"
 	}
 }
 
