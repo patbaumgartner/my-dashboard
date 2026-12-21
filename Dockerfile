@@ -2,7 +2,11 @@
 # cross-compiled, so multi-arch images build without QEMU emulation.
 FROM --platform=$BUILDPLATFORM node:26-alpine AS frontend
 
-WORKDIR /src
+# Not /src: svelte-check's experimental TypeScript 7 backend type-checks .svelte
+# files under node_modules only for paths containing "/src/node_modules/", which
+# makes library internals (e.g. @lucide/svelte) fail the check. Keep the build
+# directory outside /src until svelte-check fixes that path rule.
+WORKDIR /build
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY index.html svelte.config.js tsconfig*.json vite.config.ts ./
@@ -36,7 +40,7 @@ LABEL org.opencontainers.image.title="myDashboard" \
 
 WORKDIR /app
 COPY --from=backend --chown=65532:65532 /out/mydashboard /app/mydashboard
-COPY --from=frontend --chown=65532:65532 /src/dist /app/public
+COPY --from=frontend --chown=65532:65532 /build/dist /app/public
 # An example manifest so the image starts out of the box. Mount your own over it.
 COPY --chown=65532:65532 config/services.example.json /app/config/services.json
 
